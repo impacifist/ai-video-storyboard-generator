@@ -6,8 +6,10 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from storyboard import conversion, diagnostics, engine, guides, library, providers, references
-from storyboard.schema import ValidationError, validate_brief
+from storyboard import conversion, diagnostics, engine, guides, library, multimodal_references, providers, references, schema
+from storyboard.schema import ValidationError
+
+multimodal_references.install()
 
 ROOT = Path(__file__).resolve().parent
 BUSY = threading.Lock()
@@ -71,11 +73,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"guides": guides.catalog()})
         elif self.path == "/api/diagnostics":
             self.send_json(diagnostics.listing())
-        elif self.path.startswith(("/api/references/image/", "/api/conversion/package/")):
+        elif self.path.startswith(("/api/references/image/", "/api/draft-references/image/", "/api/conversion/package/")):
             try:
                 key = self.path.rsplit("/", 1)[-1]
                 if self.path.startswith("/api/references/image/"):
                     asset = references.asset(key)
+                    self.send_bytes(asset["data"], asset["mime"])
+                elif self.path.startswith("/api/draft-references/image/"):
+                    asset = multimodal_references.load_asset_bytes(key)
                     self.send_bytes(asset["data"], asset["mime"])
                 else:
                     self.send_bytes(references.package(key), "application/zip")
@@ -85,6 +90,7 @@ class Handler(BaseHTTPRequestHandler):
             files = {"/": ("index.html", "text/html; charset=utf-8"),
                      "/app.js": ("app.js", "text/javascript; charset=utf-8"),
                      "/direction.js": ("direction.js", "text/javascript; charset=utf-8"),
+                     "/references.js": ("references.js", "text/javascript; charset=utf-8"),
                      "/diagnostics.js": ("diagnostics.js", "text/javascript; charset=utf-8"),
                      "/translations.js": ("translations.js", "text/javascript; charset=utf-8"),
                      "/i18n.js": ("i18n.js", "text/javascript; charset=utf-8"),
@@ -105,9 +111,10 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             length = 0
-        body_limit = 6_800_000 if self.path == "/api/references/upload" else MAX_BODY
+        is_upload = self.path in ("/api/references/upload", "/api/draft-references/upload")
+        body_limit = 6_800_000 if is_upload else MAX_BODY
         if not 0 < length <= body_limit:
-            self.send_json({"error": "이미지 형식과 5MB 이하 크기를 확인해주세요." if self.path == "/api/references/upload"
+            self.send_json({"error": "이미지 형식과 5MB 이하 크기를 확인해주세요." if is_upload
                             else "요청은 16MB 이내여야 합니다."}, 413)
             return
         scope = diagnostics.begin_operation(self.path)
@@ -121,7 +128,17 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/library/list":
                 self.send_json({"items": library.listing(payload.get("deleted", False))})
             elif self.path == "/api/library/save":
-                self.send_json({"saved": library.save(payload.get("document"))})
+                document = payload.get("document")
+                draft_refs = payload.get("references")
+                if draft_refs and isinstance(document, dict) and isinstance(document.get("brief"), dict):
+                    multimodal_references.validate_draft_references(draft_refs, document["brief"])
+                saved = library.save(document)
+                result = {"saved": saved}
+                if draft_refs:
+                    result["references"] = multimodal_references.attach_to_board(saved["id"], draft_refs, document["brief"])
+                self.send_json(result)
+            elif self.path == "/api/draft-references/upload":
+                self.send_json({"asset": multimodal_references.upload_draft(payload)})
             elif self.path == "/api/library/load":
                 document = library.load(payload.get("id"))
                 self.send_json({"document": document, "review": engine.review(document),
@@ -163,14 +180,26 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"error": "다른 생성·검수가 진행 중입니다."}, 409)
                     return
                 try:
-                    self.send_json(engine.accept_generation(payload) if self.path.endswith("/accept") else engine.generate_response(payload))
+                    if self.path.endswith("/accept"):
+                        self.send_json(engine.accept_generation(payload))
+                    else:
+                        raw_refs = payload.get("references")
+                        ref_token = multimodal_references.begin(raw_refs, payload.get("brief")) if raw_refs else None
+                        try:
+                            self.send_json(engine.generate_response(payload))
+                        finally:
+                            if ref_token is not None:
+                                multimodal_references.end(ref_token)
                 finally:
                     BUSY.release()
             elif self.path == "/api/validate":
                 if "document" in payload:
                     self.send_json({"review": engine.review(payload["document"])})
                 else:
-                    validate_brief(payload.get("brief"))
+                    brief = payload.get("brief")
+                    schema.validate_brief(brief)
+                    if payload.get("references"):
+                        multimodal_references.validate_draft_references(payload.get("references"), brief)
                     self.send_json({"valid": True})
             elif self.path == "/api/review":
                 if not BUSY.acquire(blocking=False):

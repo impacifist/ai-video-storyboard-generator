@@ -10,12 +10,16 @@
   const endingInput = briefForm.elements.namedItem("ending");
   const shotCountInput = briefForm.elements.namedItem("shot_count");
   const titleInput = briefForm.elements.namedItem("title");
+  const situationInput = briefForm.elements.namedItem("situation");
+  const situationLabel = situationInput?.closest("label");
+  const worldTab = document.getElementById("tab-world");
   const intentLabel = intentInput?.closest("label");
   const endingLabel = endingInput?.closest("label");
   const styleLabel = briefForm.elements.namedItem("style")?.closest("label");
   if (!intentInput || !endingInput || !shotCountInput || !intentLabel || !endingLabel) return;
 
   const copy = {
+    worldTab: ["장소와 배경", "Place & setting", "場所と背景"],
     direction: ["이야기 전개와 결말", "Story development and ending", "物語の展開と結末"],
     directionHelp: [
       "전개와 도달할 결말을 한 번에 적어주세요. 마지막 줄은 원하는 결말로도 전달됩니다.",
@@ -27,7 +31,7 @@
       "What happens between the characters, and what has changed when the scene ends?",
       "人物の間で何が起こり、場面が終わったとき何が変わっていますか？"
     ],
-    advanced: ["컷별 연출 지시 · 고급", "Per-shot direction · advanced", "カット別演出指示・詳細"],
+    advanced: ["컷별 연출 지시", "Per-shot direction", "カット別演出指示"],
     advancedHelp: [
       "원하는 컷만 채우면 됩니다. 비워둔 컷은 AI가 자동으로 구성합니다. 예시 모드에는 반영되지 않으며, AI 생성·재생성에 반영됩니다. 화면 밖 캐릭터 상태가 누락되면 이전 컷 기준으로 보완하고, 실제 등장은 화면·행동 설명을 따릅니다.",
       "Fill only the shots you want to control. Empty shots are composed by the AI. Notes do not affect demo mode; they apply to AI generation and regeneration. Missing off-screen states are completed from the previous shot; on-screen appearance follows the visual and actions.",
@@ -42,6 +46,30 @@
 
   intentLabel.hidden = true;
   endingLabel.hidden = true;
+  if (situationLabel) situationLabel.hidden = true;
+  if (situationInput) situationInput.removeAttribute("required");
+
+  // Use neutral character_1, character_2 on a fresh blank form while preserving
+  // IDs of loaded/imported projects.
+  if (typeof buildCharacters === "function") {
+    const previousBuildCharacters = buildCharacters;
+    buildCharacters = function(characters = [{id: "character_1"}, {id: "character_2"}]) {
+      return previousBuildCharacters(characters);
+    };
+  }
+  const initialChars = document.querySelectorAll("#characters .character");
+  if (initialChars.length === 2) {
+    const id0 = briefForm.elements.namedItem("c0_id");
+    const id1 = briefForm.elements.namedItem("c1_id");
+    const emptyBlank = ["name", "personality", "speech", "gender", "age", "desire", "fear", "habit", "fixed"].every(
+      (key) => !String(briefForm.elements.namedItem(`c0_${key}`)?.value || "").trim()
+        && !String(briefForm.elements.namedItem(`c1_${key}`)?.value || "").trim()
+    );
+    if (emptyBlank && id0?.value === "girl_1" && id1?.value === "girl_2") {
+      id0.value = "character_1";
+      id1.value = "character_2";
+    }
+  }
 
   const combinedLabel = document.createElement("label");
   combinedLabel.className = "direction-combined-label";
@@ -162,6 +190,7 @@
   }
 
   function updateCopy() {
+    if (worldTab) worldTab.textContent = text("worldTab");
     caption.textContent = text("direction");
     direction.placeholder = text("directionPlaceholder");
     directionHelp.textContent = text("directionHelp");
@@ -209,7 +238,14 @@
       throw new Error(text("emptyDirection"));
     }
     syncHidden();
-    return previousValidate();
+    const savedSituation = situationInput ? situationInput.value : "";
+    const bypassed = Boolean(situationInput && !savedSituation.trim());
+    if (bypassed) situationInput.value = "-";
+    try {
+      return previousValidate();
+    } finally {
+      if (bypassed) situationInput.value = savedSituation;
+    }
   };
 
   direction.addEventListener("input", () => { syncHidden(); dirty = true; });
